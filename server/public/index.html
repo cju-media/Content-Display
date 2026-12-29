@@ -91,6 +91,12 @@
     cursor: pointer;
   }
   button:active { background: #0069d9; }
+  button.secondary { background: #3a3a3c; }
+  select, input[type="file"] { width: 100%; font-size: 1rem; color: #eee; }
+  select { background: #2c2c2e; border: 1px solid #3a3a3c; border-radius: 8px; padding: 10px; }
+  .preview { width: 100%; border-radius: 10px; border: 1px solid #3a3a3c; }
+  .note { font-size: 0.9rem; color: #bbb; line-height: 1.4; }
+  .status.error { color: #ff6961; }
   .status {
     text-align: center;
     font-size: 0.8rem;
@@ -117,6 +123,25 @@
     <div class="swatch"><div class="swatch-fill" id="swatch"></div></div>
     <button id="saveColor">Save Erase Color</button>
     <div class="status hidden" id="colorStatus">Saved</div>
+  </div>
+
+  <div class="card">
+    <h2>Background Image</h2>
+    <img id="bgPreview" class="preview" alt="Current background image" hidden />
+    <label for="bgFile">Shown behind anything that doesn't fill the screen. The color above shows when there is no image.</label>
+    <input type="file" id="bgFile" accept="image/png,image/jpeg,image/webp" />
+    <label for="bgFit">Size</label>
+    <select id="bgFit">
+      <option value="cover">Fill the screen (may crop)</option>
+      <option value="contain">Show the whole image</option>
+    </select>
+    <button id="removeBg" class="secondary" hidden>Remove Image</button>
+    <div class="status hidden" id="bgStatus" role="status"></div>
+  </div>
+
+  <div class="card">
+    <h2>Videos</h2>
+    <div id="mediaStatus" class="note">Checking&hellip;</div>
   </div>
 
   <div class="card">
@@ -169,7 +194,72 @@
       alphaInput.value = a;
       coffeeText.value = state.coffeeHourText;
       updateSwatch();
+      showBackground(state);
     }
+
+    const bgPreview = document.getElementById('bgPreview');
+    const bgStatus = document.getElementById('bgStatus');
+    const bgFile = document.getElementById('bgFile');
+    const bgFit = document.getElementById('bgFit');
+    const removeBg = document.getElementById('removeBg');
+
+    function showBackground(state) {
+      bgPreview.hidden = removeBg.hidden = !state.backgroundImage;
+      if (state.backgroundImage) bgPreview.src = '/api/background-image?' + state.backgroundImage;
+      bgFit.value = state.backgroundFit;
+    }
+
+    async function changeBackground(url, options, done) {
+      bgStatus.classList.remove('error');
+      try {
+        const res = await fetch(url, options);
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.error);
+        showBackground(body);
+        bgStatus.textContent = done;
+        flashStatus(bgStatus);
+      } catch (err) {
+        bgStatus.textContent = err.message;
+        bgStatus.classList.add('error');
+        bgStatus.classList.remove('hidden');
+        clearTimeout(bgStatus._t);
+      }
+    }
+
+    bgFile.addEventListener('change', async () => {
+      const file = bgFile.files[0];
+      if (!file) return;
+      if (file.size > 30e6) {
+        bgStatus.textContent = 'Use an image under 30 MB';
+        bgStatus.classList.add('error');
+        bgStatus.classList.remove('hidden');
+        return;
+      }
+      await changeBackground('/api/background-image', { method: 'POST', body: file }, 'Image saved');
+      bgFile.value = '';
+    });
+    removeBg.addEventListener('click', () => changeBackground('/api/background-image', { method: 'DELETE' }, 'Image removed'));
+    bgFit.addEventListener('change', () => changeBackground('/api/background-fit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fit: bgFit.value }),
+    }, 'Saved'));
+
+    async function showMedia() {
+      const el = document.getElementById('mediaStatus');
+      try {
+        const m = await (await fetch('/api/media')).json();
+        const lines = [`${m.ready} item${m.ready === 1 ? '' : 's'} ready to play.`];
+        if (m.waiting) lines.push(`${m.waiting} still to convert${m.converting ? `, working on ${m.converting}` : ''}. Each one joins the reel when it's done.`);
+        if (m.failed.length) lines.push(`Could not convert: ${m.failed.map((f) => f.name).join(', ')}.`);
+        if (m.error) lines.push(`Problem reading the folders: ${m.error}`);
+        el.textContent = lines.join(' ');
+      } catch {
+        el.textContent = 'The control server is not responding.';
+      }
+    }
+    showMedia();
+    setInterval(showMedia, 5000);
 
     rgbInput.addEventListener('input', updateSwatch);
     alphaInput.addEventListener('input', updateSwatch);

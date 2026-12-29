@@ -7,6 +7,7 @@
  * Serves a small mobile-friendly web page for editing:
  *   - erase_color (RGBA, 0-1 floats, used by jit.world @erase_color)
  *   - coffee hour text
+ *   - background image
  *
  * ...and exposes plain-text endpoints meant to be polled by the Max patch
  * via [maxurl] (or any other HTTP-capable Max object).
@@ -24,14 +25,19 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { URL } = require('url');
+const media = require('./media');
 
 const PORT = parseInt(process.env.PORT, 10) || 1031;
 const DATA_FILE = path.join(__dirname, 'data', 'state.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
+const BACKGROUND_NAME = /^background-\d+\.(png|jpg|webp)$/;
+
 const DEFAULT_STATE = {
   eraseColor: { r: 0, g: 0, b: 0, a: 0 },
   coffeeHourText: 'Join Us for Coffee Hour in Mayflower Courtyard',
+  backgroundImage: null, // file name inside media.LIBRARY
+  backgroundFit: 'cover',
 };
 
 // ---------------------------------------------------------------------------
@@ -53,6 +59,8 @@ function loadState() {
         typeof parsed?.coffeeHourText === 'string'
           ? parsed.coffeeHourText
           : DEFAULT_STATE.coffeeHourText,
+      backgroundImage: BACKGROUND_NAME.test(parsed?.backgroundImage) ? parsed.backgroundImage : null,
+      backgroundFit: parsed?.backgroundFit === 'contain' ? 'contain' : 'cover',
     };
   } catch (err) {
     return { ...DEFAULT_STATE, eraseColor: { ...DEFAULT_STATE.eraseColor } };
@@ -107,19 +115,23 @@ function sendText(res, status, text) {
 }
 
 function readBody(req) {
+  return readBytes(req, 1e6).then((b) => b.toString('utf8'));
+}
+
+function readBytes(req, limit) {
   return new Promise((resolve, reject) => {
     let chunks = [];
     let size = 0;
     req.on('data', (c) => {
       size += c.length;
-      if (size > 1e6) {
+      if (size > limit) {
         reject(new Error('Body too large'));
         req.destroy();
         return;
       }
       chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
@@ -154,6 +166,9 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
 };
 
 function serveStatic(req, res, pathname) {
@@ -175,6 +190,26 @@ function serveStatic(req, res, pathname) {
     });
     res.end(data);
   });
+}
+
+// ---------------------------------------------------------------------------
+// Background image
+// ---------------------------------------------------------------------------
+
+function imageType(b) {
+  if (b.length > 8 && b.readUInt32BE(0) === 0x89504e47) return 'png';
+  if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpg';
+  if (b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+  return null;
+}
+
+function setBackgroundImage(name) {
+  const old = state.backgroundImage;
+  state.backgroundImage = name;
+  saveState(state);
+  media.scan();
+  // The player needs a moment to move off the old file.
+  if (old && old !== name) setTimeout(() => fs.rm(path.join(media.LIBRARY, old), { force: true }, () => {}), 10000);
 }
 
 // ---------------------------------------------------------------------------
@@ -225,6 +260,46 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/background-image' && req.method === 'POST') {
+      const bytes = await readBytes(req, 30e6);
+      const type = imageType(bytes);
+      if (!type) throw new Error('Use a PNG, JPG or WebP image');
+      fs.mkdirSync(media.LIBRARY, { recursive: true });
+      const name = `background-${Date.now()}.${type}`;
+      fs.writeFileSync(path.join(media.LIBRARY, name), bytes);
+      setBackgroundImage(name);
+      sendJSON(res, 200, state);
+      return;
+    }
+
+    if (pathname === '/api/background-image' && req.method === 'DELETE') {
+      setBackgroundImage(null);
+      sendJSON(res, 200, state);
+      return;
+    }
+
+    if (pathname === '/api/background-image' && req.method === 'GET') {
+      if (!state.backgroundImage) { sendText(res, 404, 'No background image'); return; }
+      const bytes = fs.readFileSync(path.join(media.LIBRARY, state.backgroundImage));
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(state.backgroundImage)], 'Content-Length': bytes.length, 'Cache-Control': 'no-store' });
+      res.end(bytes);
+      return;
+    }
+
+    if (pathname === '/api/background-fit' && req.method === 'POST') {
+      const body = parseBody(await readBody(req));
+      state.backgroundFit = body.fit === 'contain' ? 'contain' : 'cover';
+      saveState(state);
+      media.scan();
+      sendJSON(res, 200, state);
+      return;
+    }
+
+    if (pathname === '/api/media' && req.method === 'GET') {
+      sendJSON(res, 200, media.status);
+      return;
+    }
+
     // ---- Plain-text endpoints for Max ([maxurl] etc.) ----------------
     if (pathname === '/max/erase-color' && req.method === 'GET') {
       sendText(res, 200, eraseColorToMaxText(state.eraseColor));
@@ -265,6 +340,11 @@ function localAddresses() {
 }
 
 server.listen(PORT, '0.0.0.0', () => {
+  // After listen, so a second copy that can't get the port never converts anything.
+  media.start(() => state.backgroundImage && {
+    file: path.join(media.LIBRARY, state.backgroundImage),
+    fit: state.backgroundFit,
+  });
   console.log(`Content-Display control server running on port ${PORT}`);
   console.log(`  Local:   http://localhost:${PORT}`);
   for (const addr of localAddresses()) {

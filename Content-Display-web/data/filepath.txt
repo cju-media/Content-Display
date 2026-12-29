@@ -1,0 +1,1 @@
+erase_color, 0. 0. 0. 0.;CH, "";0, "Macintosh HD:/Users/c/Library/Mobile Documents/com~apple~CloudDocs/FCCLA/Stream Videos/Outside Videos/";1, "Macintosh HD:/Users/c/Library/Mobile Documents/com~apple~CloudDocs/FCCLA/Stream Videos/Saints Day/";

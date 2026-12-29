@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Content Display player</title>
+<style>
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #000; }
+  .bg, .layer { position: absolute; inset: 0; overflow: hidden; }
+  .bg { background-color: var(--bg-color, #000); background-image: var(--bg-image, none);
+        background-size: var(--bg-fit, cover); background-position: center; background-repeat: no-repeat; }
+  .layer { opacity: 0; }
+  .layer img, .layer video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .drift { animation: drift 40s ease-in-out infinite alternate; }
+  @keyframes drift { from { transform: scale(1); } to { transform: scale(1.02); } }
+  .text { position: absolute; white-space: pre-wrap; overflow-wrap: break-word; line-height: 1; visibility: hidden; }
+  .layer.wants-text .text { visibility: var(--text-on, hidden); }
+</style>
+</head>
+<body>
+<div class="bg"></div>
+<div class="layer"><div class="bg"></div><div class="media"></div><div class="text"></div></div>
+<div class="layer"><div class="bg"></div><div class="media"></div><div class="text"></div></div>
+<script>
+'use strict';
+// Draws everything the display shows. webPlayer.js (in Max) sends the controls;
+// the list of files comes from playlist.js, written by server/media.js. That
+// file is read straight from disk, so playback doesn't need the server running.
+
+const FADE_MS = 1000, FADE_DELAY_MS = 300;
+const STILL_MS = 15000, MAX_CLIP_MS = 60000, CLIP_END = 0.95;
+const LOAD_TIMEOUT_MS = 8000, RETRY_BAD_MS = 60000;
+const STALLED_MS = MAX_CLIP_MS + 30000;
+
+// Reel -> folders. The default reel alternates between two of them.
+const REELS = [[0, 1], [2], [3]];
+const TEXT_FOLDER = 1;               // Coffee Hour text goes on this folder's items
+
+const root = document.documentElement.style;
+const layers = [...document.querySelectorAll('.layer')].map(el => ({
+  el, media: el.querySelector('.media'), text: el.querySelector('.text'), item: null, node: null }));
+const max = window.max;
+const out = (...a) => { if (max) max.outlet(...a); };
+
+let folders = [[], [], [], []];      // [{name, url, type}]
+let last = [null, null, null, null]; // name last played from each folder
+let bad = new Map();                 // url -> time it failed
+let reel = 0, lastFolder = -1;
+let front = 0;                       // index of the visible layer
+let token = 0;                       // cancels work left over from an earlier step
+let timer = 0, lastChange = performance.now();
+
+// ---- choosing what plays next ---------------------------------------------
+
+function playable(f) {
+  const now = performance.now();
+  return folders[f].filter(i => !(bad.has(i.url) && now - bad.get(i.url) < RETRY_BAD_MS));
+}
+
+function pick() {
+  const deck = REELS[reel];
+  const order = deck.length > 1 && lastFolder === deck[0] ? [deck[1], deck[0]] : deck;
+  for (const f of order) {
+    const list = playable(f);
+    if (!list.length) continue;
+    // Continue after the last one played, even if files were added or renamed.
+    const at = list.findIndex(i => i.name === last[f]);
+    let next = at >= 0 ? list[(at + 1) % list.length]
+                       : list.find(i => last[f] !== null && i.name > last[f]) || list[0];
+    return { ...next, folder: f };
+  }
+  return null;
+}
+
+const count = () => REELS[reel].reduce((n, f) => n + playable(f).length, 0);
+
+// ---- playing ----------------------------------------------------------------
+
+function clear(layer) {
+  if (layer.node && layer.node.tagName === 'VIDEO') { layer.node.pause(); layer.node.removeAttribute('src'); layer.node.load(); }
+  layer.media.textContent = '';
+  layer.node = layer.item = null;
+  layer.el.style.opacity = 0;
+}
+
+function load(layer, item) {
+  clear(layer);
+  layer.item = item;
+  const node = layer.node = document.createElement(item.type === 'video' ? 'video' : 'img');
+  const ready = new Promise((ok, fail) => {
+    setTimeout(() => fail(new Error('timed out')), LOAD_TIMEOUT_MS);
+    node.onerror = () => fail(new Error('could not load'));
+    if (item.type === 'video') node.oncanplay = ok;
+    else node.onload = () => node.decode().then(ok, fail);
+  });
+  if (item.type === 'video') { node.muted = true; node.preload = 'auto'; }
+  node.src = item.url;
+  layer.media.append(node);
+  // Text on the sizzle folder's items, or on everything if that folder is empty.
+  layer.el.classList.toggle('wants-text', reel === 0 && (item.folder === TEXT_FOLDER || !playable(TEXT_FOLDER).length));
+  layer.ready = ready;
+  ready.catch(() => {});
+}
+
+// Bring the next item on screen, then line up the one after it.
+async function advance() {
+  clearTimeout(timer);
+  const mine = ++token;
+  const back = layers[1 - front];
+  let item;
+  for (;;) {
+    const want = pick();
+    if (!want) {                                  // nothing to show: just the background
+      clear(layers[0]); clear(layers[1]);
+      lastChange = performance.now();
+      timer = setTimeout(advance, 1000);
+      return;
+    }
+    if (!back.item || back.item.url !== want.url || back.item.folder !== want.folder) load(back, want);
+    try { await back.ready; if (back.node.play) await back.node.play(); item = back.item; }
+    catch (e) {
+      if (mine !== token) return;
+      bad.set(want.url, performance.now());
+      out('skipped', want.name, e.message);
+      clear(back);
+      continue;
+    }
+    if (mine !== token) return;
+    break;
+  }
+  const old = layers[front];
+  front = 1 - front;
+  back.el.style.zIndex = 2; old.el.style.zIndex = 1;
+  const only = count() <= 1;
+  if (item.type === 'image' && only) back.node.classList.add('drift');  // see README: display freeze checks
+  back.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE_MS });
+  back.el.style.opacity = 1;
+  last[item.folder] = item.name;
+  lastFolder = item.folder;
+  lastChange = performance.now();
+  out('playing', reel, item.folder, item.name);
+
+  await sleep(FADE_MS + 50);
+  if (mine !== token) return;
+  clear(old);
+  const next = pick();
+  if (next) load(old, next);
+  // Stills vary by up to a second either way, so a loop never lines up with the
+  // displays' once-a-minute freeze check.
+  if (item.type === 'image') timer = setTimeout(advance, STILL_MS - FADE_MS + (Math.random() * 2000 - 1000));
+  else watchClip(back.node, mine);
+}
+
+function watchClip(video, mine) {
+  const start = performance.now();
+  const check = () => {
+    if (mine !== token) return;
+    if (video.ended || video.error || video.currentTime >= video.duration * CLIP_END) timer = setTimeout(advance, FADE_DELAY_MS);
+    else if (performance.now() - start > MAX_CLIP_MS - FADE_MS) advance();
+    else timer = setTimeout(check, 50);
+  };
+  check();
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---- text -------------------------------------------------------------------
+// Takes the same messages the native [jit.gl.text] took. Scales were measured
+// from it at 1920x1080, so saved settings land in the same place.
+
+const X_PX_PER_UNIT = 864, Y_PX_PER_UNIT = 652;
+const FONT_SCALE = 2, BASELINE_EM = 0.83, SPACE_EM = 0.278;
+const text = { text: '', fontname: 'Arial', fontsize: 65, gl_color: [1, 1, 1],
+               position: [-1.051548, 0.647425], line_length: 850 };
+
+function drawText() {
+  const size = text.fontsize * FONT_SCALE;
+  for (const { text: el } of layers) {
+    el.textContent = text.text;
+    Object.assign(el.style, {
+      fontFamily: JSON.stringify(text.fontname) + ', Arial, sans-serif',
+      fontSize: size + 'px',
+      width: text.line_length - size * SPACE_EM + 'px',
+      color: `rgb(${text.gl_color.slice(0, 3).map(c => Math.round(c * 255)).join(',')})`,
+      left: 958 + text.position[0] * X_PX_PER_UNIT + 'px',
+      top: 540 - text.position[1] * Y_PX_PER_UNIT - size * BASELINE_EM + 'px',
+    });
+  }
+}
+
+function setText(name, ...args) {
+  if (name === 'text' || name === 'fontname') text[name] = args.join(' ');
+  else if (name === 'fontsize' || name === 'line_length') { if (args[0] > 0) text[name] = +args[0]; }
+  else if (name === 'gl_color' && args.length >= 3) text.gl_color = args.map(Number);
+  else if (name === 'position' && args.length >= 2) text.position = args.map(Number);
+  else return;
+  drawText();
+}
+
+// ---- playlist file ------------------------------------------------------------
+
+let library = '', rev = '';
+
+window.onPlaylist = p => {
+  if (p.rev === rev) return;
+  rev = p.rev;
+  folders = [0, 1, 2, 3].map(f => p.folders[f] || []);
+  root.setProperty('--bg-image', p.background ? `url(${JSON.stringify(p.background.url)})` : 'none');
+  root.setProperty('--bg-fit', p.background ? p.background.fit : 'cover');
+  // Whatever was lined up may have been renamed or removed; choose again.
+  const back = layers[1 - front];
+  if (back.item && performance.now() - lastChange > FADE_MS + 200) { const n = pick(); n ? load(back, n) : clear(back); }
+  out('library', ...folders.map(f => f.length));
+};
+
+function readPlaylist() {
+  if (!library) return;
+  const s = document.createElement('script');
+  s.onload = s.onerror = () => s.remove();
+  s.src = library + 'playlist.js?' + Date.now();
+  document.head.append(s);
+}
+setInterval(readPlaylist, 2000);
+
+// ---- Max ------------------------------------------------------------------------
+
+let frames = 0;
+(function frame() { frames++; requestAnimationFrame(frame); })();
+
+if (max) {
+  const commands = {
+    ch: setText,
+    enable: on => root.setProperty('--text-on', on ? 'visible' : 'hidden'),
+    reel: n => { n = +n; if (REELS[n] && n !== reel) { reel = n; lastFolder = -1; advance(); } },
+    color: (r, g, b) => root.setProperty('--bg-color', `rgb(${[r, g, b].map(c => Math.round(c * 255)).join(',')})`),
+    resume: (f, ...name) => { last[f] = name.join(' '); },
+    library: url => { library = String(url); readPlaylist(); },
+  };
+  // One name for everything: [jit.gl.web] would keep words like "enable" for itself.
+  max.bindInlet('player', (command, ...args) => { if (commands[command]) commands[command](...args); });
+  out('ready');
+  // Only report in while frames are being drawn and the reel is moving.
+  setInterval(() => {
+    if (frames && performance.now() - lastChange < STALLED_MS) out('alive');
+    frames = 0;
+  }, 1000);
+}
+drawText();
+setTimeout(advance, 500);
+</script>
+</body>
+</html>
