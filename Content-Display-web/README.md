@@ -32,6 +32,14 @@ The page reports in every second while it is drawing and the reel is moving.
 After 6 s of silence `webPlayer.js` rebuilds it, and again every 20 s. After 75 s
 it stops the "Playback On" heartbeat, so Content-Display-Control restarts the app.
 
+## If audio doesn't start
+
+The RTMP stream needs Max's audio running, even though it is silent: without it,
+VLC on the displays takes up to 40 s to open the stream. `code/audioKeeper.js`
+checks every 5 s that audio is really running, and switches it off and on again
+every 15 s until it is. If audio started late, it restarts the stream once.
+Audio turned off by hand comes back on the same way.
+
 ## Display freeze checks
 
 The lobby displays compare the picture once a minute and restart if it hasn't

@@ -12380,6 +12380,79 @@
                     ],
                     "text": "r webHealthy"
                 }
+            },
+            {
+                "box": {
+                    "id": "obj-910",
+                    "maxclass": "newobj",
+                    "numinlets": 2,
+                    "numoutlets": 1,
+                    "outlettype": [
+                        "bang"
+                    ],
+                    "patching_rect": [
+                        290.0,
+                        755.0,
+                        125.0,
+                        22.0
+                    ],
+                    "text": "metro 5000 @active 1"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-911",
+                    "maxclass": "newobj",
+                    "numinlets": 2,
+                    "numoutlets": 1,
+                    "outlettype": [
+                        "signal"
+                    ],
+                    "patching_rect": [
+                        425.0,
+                        755.0,
+                        80.0,
+                        22.0
+                    ],
+                    "text": "phasor~ 0.07"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-912",
+                    "maxclass": "newobj",
+                    "numinlets": 2,
+                    "numoutlets": 1,
+                    "outlettype": [
+                        "float"
+                    ],
+                    "patching_rect": [
+                        290.0,
+                        788.0,
+                        62.0,
+                        22.0
+                    ],
+                    "text": "snapshot~"
+                }
+            },
+            {
+                "box": {
+                    "id": "obj-913",
+                    "maxclass": "newobj",
+                    "numinlets": 1,
+                    "numoutlets": 2,
+                    "outlettype": [
+                        "",
+                        ""
+                    ],
+                    "patching_rect": [
+                        290.0,
+                        822.0,
+                        105.0,
+                        22.0
+                    ],
+                    "text": "js audioKeeper.js"
+                }
             }
         ],
         "lines": [
@@ -13478,6 +13551,66 @@
                     "source": [
                         "obj-903",
                         0
+                    ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [
+                        "obj-912",
+                        0
+                    ],
+                    "source": [
+                        "obj-910",
+                        0
+                    ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [
+                        "obj-912",
+                        0
+                    ],
+                    "source": [
+                        "obj-911",
+                        0
+                    ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [
+                        "obj-913",
+                        0
+                    ],
+                    "source": [
+                        "obj-912",
+                        0
+                    ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [
+                        "obj-78",
+                        0
+                    ],
+                    "source": [
+                        "obj-913",
+                        0
+                    ]
+                }
+            },
+            {
+                "patchline": {
+                    "destination": [
+                        "obj-63",
+                        0
+                    ],
+                    "source": [
+                        "obj-913",
+                        1
                     ]
                 }
             }
